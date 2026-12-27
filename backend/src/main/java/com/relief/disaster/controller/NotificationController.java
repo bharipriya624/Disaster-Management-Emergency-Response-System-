@@ -8,6 +8,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -38,6 +39,9 @@ public class NotificationController {
     public ResponseEntity<List<NotificationResponse>> listForMyRole(
             @AuthenticationPrincipal AppUserPrincipal principal
     ) {
+        if (principal == null) {
+            throw new AuthenticationCredentialsNotFoundException("Authenticated user principal is required");
+        }
         return ResponseEntity.ok(notificationDispatcher.listForRole(principal.getRole().name()));
     }
 }

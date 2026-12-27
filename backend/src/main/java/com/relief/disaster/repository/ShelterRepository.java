@@ -17,4 +17,13 @@ public interface ShelterRepository extends JpaRepository<Shelter, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM Shelter s WHERE s.id = :id")
     Optional<Shelter> findByIdForUpdate(@Param("id") Long id);
+
+    @Query("SELECT COALESCE(SUM(s.maxCapacity), 0L) FROM Shelter s")
+    long sumMaxCapacity();
+
+    @Query("SELECT COALESCE(SUM(s.currentOccupancy), 0L) FROM Shelter s")
+    long sumCurrentOccupancy();
+
+    @Query("SELECT COUNT(s) FROM Shelter s WHERE s.maxCapacity > 0 AND (s.currentOccupancy * 2000L) >= (s.maxCapacity * 1699L)")
+    long countNearFullShelters();
 }

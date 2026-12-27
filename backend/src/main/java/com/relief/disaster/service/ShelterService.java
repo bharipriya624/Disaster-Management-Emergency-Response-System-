@@ -86,10 +86,14 @@ public class ShelterService {
 
     @Transactional
     public ShelterResponse updateShelterStatus(Long id, ShelterStatus status) {
-        Shelter shelter = shelterRepository.findById(id)
+        Shelter shelter = shelterRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Shelter not found with id=" + id));
-        if (status != ShelterStatus.FULL && shelter.getCurrentOccupancy() >= shelter.getMaxCapacity() && status == ShelterStatus.OPEN) {
-            throw new BusinessRuleException("Cannot mark shelter OPEN while occupancy is at 100%");
+        if ((status == ShelterStatus.OPEN || status == ShelterStatus.PRE_OPENED)
+                && shelter.getCurrentOccupancy() >= shelter.getMaxCapacity()) {
+            throw new BusinessRuleException(
+                    "Cannot mark shelter %s while occupancy is at 100%% (%d/%d)"
+                            .formatted(status, shelter.getCurrentOccupancy(), shelter.getMaxCapacity())
+            );
         }
         ShelterStatus previous = shelter.getStatus();
         shelter.setStatus(status);
@@ -126,6 +130,7 @@ public class ShelterService {
         evacuee.setMedicalNeed(request.medicalNeed() != null ? request.medicalNeed().trim() : null);
         evacuee.setUrgency(request.urgency());
         evacuee.setTreatmentStatus(TreatmentStatus.WAITING);
+        evacuee.setCheckedOut(false);
 
         Evacuee saved = evacueeRepository.save(evacuee);
 
@@ -153,21 +158,35 @@ public class ShelterService {
 
     @Transactional(readOnly = true)
     public List<EvacueeResponse> listAllEvacuees(UrgencyLevel urgency) {
-        return evacueeRepository.findAllByOrderByCheckedInAtDesc().stream()
-                .filter(e -> urgency == null || e.getUrgency() == urgency)
+        List<Evacuee> evacuees = (urgency != null)
+                ? evacueeRepository.findByUrgencyOrderByCheckedInAtDesc(urgency)
+                : evacueeRepository.findAllByOrderByCheckedInAtDesc();
+        return evacuees.stream()
                 .map(this::toEvacueeResponse)
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public EvacueeResponse getEvacuee(Long evacueeId) {
+        Evacuee evacuee = evacueeRepository.findById(evacueeId)
+                .orElseThrow(() -> new ResourceNotFoundException("Evacuee not found with id=" + evacueeId));
+        return toEvacueeResponse(evacuee);
+    }
+
     @Transactional
     public EvacueeResponse updateEvacueeTreatment(Long evacueeId, UpdateEvacueeTreatmentRequest request) {
-        Evacuee evacuee = evacueeRepository.findById(evacueeId)
+        Evacuee evacuee = evacueeRepository.findByIdForUpdate(evacueeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Evacuee not found with id=" + evacueeId));
 
         TreatmentStatus previous = evacuee.getTreatmentStatus();
         evacuee.setTreatmentStatus(request.treatmentStatus());
         if (request.assignedMedicalNote() != null) {
-            evacuee.setAssignedMedicalNote(request.assignedMedicalNote().trim());
+            String trimmed = request.assignedMedicalNote().trim();
+            evacuee.setAssignedMedicalNote(trimmed.isEmpty() ? null : trimmed);
+        }
+
+        if (request.treatmentStatus() == TreatmentStatus.DISCHARGED && !evacuee.isCheckedOut()) {
+            performCheckout(evacuee);
         }
 
         Evacuee saved = evacueeRepository.save(evacuee);
@@ -175,18 +194,64 @@ public class ShelterService {
                 "EVACUEE_TREATMENT_UPDATED",
                 "Evacuee",
                 saved.getId(),
-                "Updated medical status for '%s' from %s to %s"
-                        .formatted(saved.getFullName(), previous, saved.getTreatmentStatus())
+                "Updated medical status for '%s' from %s to %s (checkedOut=%s)"
+                        .formatted(saved.getFullName(), previous, saved.getTreatmentStatus(), saved.isCheckedOut())
         );
 
         return toEvacueeResponse(saved);
     }
 
+    @Transactional
+    public EvacueeResponse checkoutEvacuee(Long evacueeId) {
+        Evacuee evacuee = evacueeRepository.findByIdForUpdate(evacueeId)
+                .orElseThrow(() -> new ResourceNotFoundException("Evacuee not found with id=" + evacueeId));
+
+        if (evacuee.isCheckedOut()) {
+            throw new BusinessRuleException("Evacuee '" + evacuee.getFullName() + "' is already checked out");
+        }
+
+        Shelter shelter = performCheckout(evacuee);
+        Evacuee saved = evacueeRepository.save(evacuee);
+
+        auditLogService.recordCurrentActor(
+                "EVACUEE_CHECKED_OUT",
+                "Evacuee",
+                saved.getId(),
+                "Checked out '%s' from shelter '%s' (%d/%d beds)"
+                        .formatted(saved.getFullName(), shelter.getName(),
+                                shelter.getCurrentOccupancy(), shelter.getMaxCapacity())
+        );
+
+        return toEvacueeResponse(saved);
+    }
+
+    private Shelter performCheckout(Evacuee evacuee) {
+        evacuee.setCheckedOut(true);
+
+        Shelter shelter = shelterRepository.findByIdForUpdate(evacuee.getShelter().getId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Shelter not found with id=" + evacuee.getShelter().getId()));
+
+        if (shelter.getCurrentOccupancy() > 0) {
+            shelter.setCurrentOccupancy(shelter.getCurrentOccupancy() - 1);
+        }
+
+        double occupancyPercent = calculateOccupancyPercent(shelter);
+        if (occupancyPercent < 85.0) {
+            shelter.setNearCapacityAlertSent(false);
+        }
+
+        if (shelter.getStatus() == ShelterStatus.FULL
+                && shelter.getCurrentOccupancy() < shelter.getMaxCapacity()) {
+            shelter.setStatus(ShelterStatus.OPEN);
+        }
+
+        return shelterRepository.save(shelter);
+    }
+
     private ShelterResponse toShelterResponse(Shelter s) {
         int available = Math.max(0, s.getMaxCapacity() - s.getCurrentOccupancy());
-        double occupancyPercent = s.getMaxCapacity() > 0
-                ? Math.round((s.getCurrentOccupancy() * 1000.0) / s.getMaxCapacity()) / 10.0
-                : 0.0;
+        double occupancyPercent = calculateOccupancyPercent(s);
         return new ShelterResponse(
                 s.getId(),
                 s.getName(),
@@ -202,6 +267,12 @@ public class ShelterService {
         );
     }
 
+    private static double calculateOccupancyPercent(Shelter s) {
+        return s.getMaxCapacity() > 0
+                ? Math.round((s.getCurrentOccupancy() * 1000.0) / s.getMaxCapacity()) / 10.0
+                : 0.0;
+    }
+
     private EvacueeResponse toEvacueeResponse(Evacuee e) {
         Shelter s = e.getShelter();
         return new EvacueeResponse(
@@ -215,6 +286,7 @@ public class ShelterService {
                 e.getUrgency(),
                 e.getTreatmentStatus(),
                 e.getAssignedMedicalNote(),
+                e.isCheckedOut(),
                 e.getCheckedInAt(),
                 e.getUpdatedAt()
         );

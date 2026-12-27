@@ -6,6 +6,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -29,7 +31,7 @@ public class GroqAdapter implements IAIService {
             @Value("${app.ai.groq.api-key:}") String apiKey,
             @Value("${app.ai.groq.model:llama-3.3-70b-versatile}") String model
     ) {
-        this.restClient = RestClient.builder().baseUrl(baseUrl).build();
+        this.restClient = AiPromptSupport.createRestClient(baseUrl);
         this.jsonMapper = jsonMapper;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model;
@@ -65,13 +67,20 @@ public class GroqAdapter implements IAIService {
                 )
         );
 
-        JsonNode response = restClient.post()
-                .uri("/chat/completions")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(payload)
-                .retrieve()
-                .body(JsonNode.class);
+        JsonNode response;
+        try {
+            response = restClient.post()
+                    .uri("/chat/completions")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(JsonNode.class);
+        } catch (RestClientResponseException ex) {
+            throw new IllegalStateException("Groq API request failed with HTTP status " + ex.getStatusCode().value());
+        } catch (RestClientException ex) {
+            throw new IllegalStateException("Groq API request failed (" + ex.getClass().getSimpleName() + ")");
+        }
 
         if (response == null) {
             throw new IllegalStateException("Empty response from Groq API");

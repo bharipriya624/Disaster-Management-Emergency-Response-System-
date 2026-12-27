@@ -9,12 +9,13 @@ import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Date;
 
 @Service
 public class JwtService {
+
+    public static final String ISSUER = "disaster-management-api";
+    private static final int MIN_SECRET_BYTES = 32;
 
     private final SecretKey signingKey;
     private final long expirationMs;
@@ -23,7 +24,10 @@ public class JwtService {
             @Value("${app.jwt.secret}") String secret,
             @Value("${app.jwt.expiration-ms:86400000}") long expirationMs
     ) {
-        this.signingKey = deriveKey(secret);
+        this.signingKey = validateAndBuildKey(secret);
+        if (expirationMs <= 0) {
+            throw new IllegalArgumentException("app.jwt.expiration-ms must be positive");
+        }
         this.expirationMs = expirationMs;
     }
 
@@ -31,6 +35,7 @@ public class JwtService {
         Date now = new Date();
         Date expiry = new Date(now.getTime() + expirationMs);
         return Jwts.builder()
+                .issuer(ISSUER)
                 .subject(user.getEmail())
                 .claim("userId", user.getId())
                 .claim("role", user.getRole().name())
@@ -41,14 +46,29 @@ public class JwtService {
                 .compact();
     }
 
+    public Claims parseClaims(String token) {
+        return Jwts.parser()
+                .verifyWith(signingKey)
+                .requireIssuer(ISSUER)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+    }
+
     public String extractEmail(String token) {
         return parseClaims(token).getSubject();
     }
 
     public boolean isTokenValid(String token, String expectedEmail) {
-        Claims claims = parseClaims(token);
-        return claims.getSubject() != null
+        return isClaimsValid(parseClaims(token), expectedEmail);
+    }
+
+    public boolean isClaimsValid(Claims claims, String expectedEmail) {
+        return claims != null
+                && expectedEmail != null
+                && claims.getSubject() != null
                 && claims.getSubject().equalsIgnoreCase(expectedEmail)
+                && claims.getExpiration() != null
                 && claims.getExpiration().after(new Date());
     }
 
@@ -56,24 +76,17 @@ public class JwtService {
         return expirationMs;
     }
 
-    private Claims parseClaims(String token) {
-        return Jwts.parser()
-                .verifyWith(signingKey)
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
-    }
-
-    private static SecretKey deriveKey(String secret) {
+    private static SecretKey validateAndBuildKey(String secret) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("app.jwt.secret must not be blank");
+        }
         byte[] raw = secret.getBytes(StandardCharsets.UTF_8);
-        if (raw.length >= 32) {
-            return Keys.hmacShaKeyFor(raw);
+        if (raw.length < MIN_SECRET_BYTES) {
+            throw new IllegalArgumentException(
+                    "app.jwt.secret must be at least %d UTF-8 bytes for HMAC-SHA signing (got %d bytes)"
+                            .formatted(MIN_SECRET_BYTES, raw.length)
+            );
         }
-        try {
-            byte[] hashed = MessageDigest.getInstance("SHA-256").digest(raw);
-            return Keys.hmacShaKeyFor(hashed);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 unavailable for JWT key derivation", ex);
-        }
+        return Keys.hmacShaKeyFor(raw);
     }
 }

@@ -8,15 +8,19 @@ import com.relief.disaster.service.CyclonePredictionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
 @RequestMapping("/api/ai/cyclone-prediction")
+@Validated
 @Tag(name = "AI Cyclone Prediction", description = "AI-powered cyclone forecasting, early warnings, and operational insights")
 public class CyclonePredictionController {
 
@@ -38,7 +42,7 @@ public class CyclonePredictionController {
     @GetMapping("/active")
     @Operation(summary = "Get active cyclone forecasts (optionally filtered by region)")
     public ResponseEntity<List<CyclonePredictionResponse>> getActiveForecasts(
-            @RequestParam(required = false) String region
+            @RequestParam(required = false) @Size(max = 180, message = "Region filter must be at most 180 characters") String region
     ) {
         return ResponseEntity.ok(cyclonePredictionService.getActiveForecasts(region));
     }
@@ -50,10 +54,20 @@ public class CyclonePredictionController {
         return ResponseEntity.ok(cyclonePredictionService.getForecastHistory());
     }
 
+    @GetMapping("/{id}")
+    @Operation(summary = "Get a cyclone forecast by ID")
+    public ResponseEntity<CyclonePredictionResponse> getForecast(
+            @PathVariable @Positive(message = "Prediction ID must be positive") Long id
+    ) {
+        return ResponseEntity.ok(cyclonePredictionService.getForecast(id));
+    }
+
     @PatchMapping("/{id}/deactivate")
     @PreAuthorize("hasRole('AUTHORITY')")
     @Operation(summary = "Mark an active cyclone forecast as inactive")
-    public ResponseEntity<CyclonePredictionResponse> deactivate(@PathVariable Long id) {
+    public ResponseEntity<CyclonePredictionResponse> deactivate(
+            @PathVariable @Positive(message = "Prediction ID must be positive") Long id
+    ) {
         return ResponseEntity.ok(cyclonePredictionService.deactivateForecast(id));
     }
 

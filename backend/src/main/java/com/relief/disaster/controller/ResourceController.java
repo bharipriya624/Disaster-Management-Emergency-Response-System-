@@ -10,14 +10,17 @@ import com.relief.disaster.service.ResourceService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
+@Validated
 @RequestMapping("/api/resources")
 @Tag(name = "Relief Resource & Supply Management", description = "Warehouse inventory tracking, restocking, and atomic shelter allocations")
 public class ResourceController {
@@ -45,11 +48,20 @@ public class ResourceController {
         return ResponseEntity.ok(resourceService.listResources(category, lowStockOnly));
     }
 
+    @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('RESOURCE_MANAGER','AUTHORITY','COORDINATOR','RESCUE_LEAD')")
+    @Operation(summary = "Get relief resource details by ID")
+    public ResponseEntity<ResourceResponse> getResource(
+            @PathVariable @Positive(message = "Resource ID must be positive") Long id
+    ) {
+        return ResponseEntity.ok(resourceService.getResource(id));
+    }
+
     @PatchMapping("/{id}/restock")
     @PreAuthorize("hasAnyRole('RESOURCE_MANAGER','AUTHORITY')")
     @Operation(summary = "Add stock to an existing relief resource")
     public ResponseEntity<ResourceResponse> restockResource(
-            @PathVariable Long id,
+            @PathVariable @Positive(message = "Resource ID must be positive") Long id,
             @Valid @RequestBody RestockResourceRequest request
     ) {
         return ResponseEntity.ok(resourceService.restockResource(id, request.quantity()));
@@ -68,7 +80,7 @@ public class ResourceController {
     @PreAuthorize("hasAnyRole('RESOURCE_MANAGER','AUTHORITY','COORDINATOR')")
     @Operation(summary = "List resource allocation history")
     public ResponseEntity<List<ResourceAllocationResponse>> listAllocations(
-            @RequestParam(required = false) Long shelterId
+            @RequestParam(required = false) @Positive(message = "Shelter ID must be positive") Long shelterId
     ) {
         return ResponseEntity.ok(resourceService.listAllocations(shelterId));
     }
