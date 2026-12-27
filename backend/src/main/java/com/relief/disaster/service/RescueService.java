@@ -13,6 +13,7 @@ import com.relief.disaster.entity.enums.DistressStatus;
 import com.relief.disaster.entity.enums.MissionStatus;
 import com.relief.disaster.entity.enums.NotificationType;
 import com.relief.disaster.entity.enums.RescueTeamStatus;
+import com.relief.disaster.entity.enums.Role;
 import com.relief.disaster.exception.BusinessRuleException;
 import com.relief.disaster.exception.DuplicateResourceException;
 import com.relief.disaster.exception.ResourceNotFoundException;
@@ -66,6 +67,9 @@ public class RescueService {
         if (request.leadUserId() != null) {
             lead = userRepository.findById(request.leadUserId())
                     .orElseThrow(() -> new ResourceNotFoundException("Team lead user not found with id=" + request.leadUserId()));
+            if (lead.getRole() != Role.RESCUE_LEAD) {
+                throw new BusinessRuleException("Assigned team lead user must hold RESCUE_LEAD role");
+            }
         }
 
         RescueTeam team = new RescueTeam();
@@ -95,11 +99,26 @@ public class RescueService {
         return teams.stream().map(this::toTeamResponse).toList();
     }
 
+    @Transactional(readOnly = true)
+    public RescueTeamResponse getTeam(Long id) {
+        RescueTeam team = rescueTeamRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Rescue team not found with id=" + id));
+        return toTeamResponse(team);
+    }
+
     @Transactional
     public RescueTeamResponse updateTeamStatus(Long teamId, RescueTeamStatus newStatus) {
-        RescueTeam team = rescueTeamRepository.findById(teamId)
+        RescueTeam team = rescueTeamRepository.findByIdForUpdate(teamId)
                 .orElseThrow(() -> new ResourceNotFoundException("Rescue team not found with id=" + teamId));
         RescueTeamStatus previous = team.getStatus();
+        if (previous == RescueTeamStatus.DEPLOYED
+                && (newStatus == RescueTeamStatus.AVAILABLE || newStatus == RescueTeamStatus.OFF_DUTY)
+                && rescueMissionRepository.existsByRescueTeamIdAndStatusNot(teamId, MissionStatus.COMPLETED)) {
+            throw new BusinessRuleException(
+                    "Cannot change team '%s' to %s while it has active non-COMPLETED missions"
+                            .formatted(team.getName(), newStatus)
+            );
+        }
         team.setStatus(newStatus);
         RescueTeam saved = rescueTeamRepository.save(team);
 
@@ -114,7 +133,7 @@ public class RescueService {
 
     @Transactional
     public RescueMissionResponse dispatchTeam(DispatchRescueRequest request) {
-        DistressRequest distress = distressRequestRepository.findById(request.requestId())
+        DistressRequest distress = distressRequestRepository.findByIdForUpdate(request.requestId())
                 .orElseThrow(() -> new ResourceNotFoundException("Distress request not found with id=" + request.requestId()));
 
         if (distress.getStatus() == DistressStatus.RESOLVED) {
@@ -124,7 +143,7 @@ public class RescueService {
             throw new BusinessRuleException("Distress request #" + distress.getId() + " already has an active rescue dispatch");
         }
 
-        RescueTeam team = rescueTeamRepository.findById(request.teamId())
+        RescueTeam team = rescueTeamRepository.findByIdForUpdate(request.teamId())
                 .orElseThrow(() -> new ResourceNotFoundException("Rescue team not found with id=" + request.teamId()));
 
         if (team.getStatus() != RescueTeamStatus.AVAILABLE) {
@@ -169,19 +188,29 @@ public class RescueService {
 
     @Transactional(readOnly = true)
     public List<RescueMissionResponse> listMissions(MissionStatus status, Long teamId) {
-        List<RescueMission> missions = (teamId != null)
-                ? rescueMissionRepository.findByRescueTeamIdOrderByAssignedAtDesc(teamId)
-                : rescueMissionRepository.findAllByOrderByAssignedAtDesc();
+        List<RescueMission> missions;
+        if (teamId != null && status != null) {
+            missions = rescueMissionRepository.findByRescueTeamIdAndStatusOrderByAssignedAtDesc(teamId, status);
+        } else if (teamId != null) {
+            missions = rescueMissionRepository.findByRescueTeamIdOrderByAssignedAtDesc(teamId);
+        } else if (status != null) {
+            missions = rescueMissionRepository.findByStatusOrderByAssignedAtDesc(status);
+        } else {
+            missions = rescueMissionRepository.findAllByOrderByAssignedAtDesc();
+        }
+        return missions.stream().map(this::toMissionResponse).toList();
+    }
 
-        return missions.stream()
-                .filter(m -> status == null || m.getStatus() == status)
-                .map(this::toMissionResponse)
-                .toList();
+    @Transactional(readOnly = true)
+    public RescueMissionResponse getMission(Long missionId) {
+        RescueMission mission = rescueMissionRepository.findById(missionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Rescue mission not found with id=" + missionId));
+        return toMissionResponse(mission);
     }
 
     @Transactional
     public RescueMissionResponse updateMissionStatus(Long missionId, UpdateMissionStatusRequest request) {
-        RescueMission mission = rescueMissionRepository.findById(missionId)
+        RescueMission mission = rescueMissionRepository.findByIdForUpdate(missionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Rescue mission not found with id=" + missionId));
 
         MissionStatus current = mission.getStatus();
@@ -192,8 +221,9 @@ public class RescueService {
         if (request.rescuedCount() != null) {
             mission.setRescuedCount(request.rescuedCount());
         }
-        if (request.fieldNotes() != null && !request.fieldNotes().isBlank()) {
-            mission.setFieldNotes(request.fieldNotes().trim());
+        if (request.fieldNotes() != null) {
+            String trimmed = request.fieldNotes().trim();
+            mission.setFieldNotes(trimmed.isEmpty() ? null : trimmed);
         }
 
         DistressRequest distress = mission.getDistressRequest();

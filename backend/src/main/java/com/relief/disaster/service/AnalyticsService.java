@@ -2,10 +2,6 @@ package com.relief.disaster.service;
 
 import com.relief.disaster.dto.analytics.OperationalAnalyticsResponse;
 import com.relief.disaster.entity.CyclonePrediction;
-import com.relief.disaster.entity.Evacuee;
-import com.relief.disaster.entity.ReliefResource;
-import com.relief.disaster.entity.RescueMission;
-import com.relief.disaster.entity.Shelter;
 import com.relief.disaster.entity.enums.DisasterStatus;
 import com.relief.disaster.entity.enums.DistressStatus;
 import com.relief.disaster.entity.enums.MissionStatus;
@@ -26,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 @Service
@@ -78,35 +75,30 @@ public class AnalyticsService {
         long availableTeams = rescueTeamRepository.countByStatus(RescueTeamStatus.AVAILABLE);
         long deployedTeams = rescueTeamRepository.countByStatus(RescueTeamStatus.DEPLOYED);
 
-        List<RescueMission> completedMissionsList = rescueMissionRepository.findByStatus(MissionStatus.COMPLETED);
-        long completedMissions = completedMissionsList.size();
-        double avgResponseMinutes = completedMissionsList.stream()
-                .filter(m -> m.getAssignedAt() != null && m.getCompletedAt() != null)
-                .mapToDouble(m -> Duration.between(m.getAssignedAt(), m.getCompletedAt()).toSeconds() / 60.0)
+        long completedMissions = rescueMissionRepository.countByStatus(MissionStatus.COMPLETED);
+        List<Object[]> completedTimings = rescueMissionRepository.findMissionTimestampsByStatus(MissionStatus.COMPLETED);
+        double avgResponseMinutes = completedTimings.stream()
+                .mapToDouble(row -> Duration.between((Instant) row[0], (Instant) row[1]).toSeconds() / 60.0)
                 .average()
                 .orElse(0.0);
         avgResponseMinutes = Math.round(avgResponseMinutes * 10.0) / 10.0;
 
-        List<Shelter> shelters = shelterRepository.findAll();
-        long totalCapacity = shelters.stream().mapToLong(Shelter::getMaxCapacity).sum();
-        long totalOccupancy = shelters.stream().mapToLong(Shelter::getCurrentOccupancy).sum();
+        long totalShelters = shelterRepository.count();
+        long totalCapacity = shelterRepository.sumMaxCapacity();
+        long totalOccupancy = shelterRepository.sumCurrentOccupancy();
         double overallOccupancyPercent = totalCapacity > 0
                 ? Math.round((totalOccupancy * 1000.0) / totalCapacity) / 10.0
                 : 0.0;
-        long nearFullShelters = shelters.stream()
-                .filter(s -> s.getMaxCapacity() > 0 && ((s.getCurrentOccupancy() * 100.0) / s.getMaxCapacity()) >= 85.0)
-                .count();
+        long nearFullShelters = shelterRepository.countNearFullShelters();
 
-        List<Evacuee> evacuees = evacueeRepository.findAll();
-        long urgentMedical = evacuees.stream()
-                .filter(e -> e.getTreatmentStatus() != TreatmentStatus.DISCHARGED
-                        && (e.getUrgency() == UrgencyLevel.HIGH || e.getUrgency() == UrgencyLevel.CRITICAL))
-                .count();
+        long totalEvacuees = evacueeRepository.count();
+        long urgentMedical = evacueeRepository.countByCheckedOutFalseAndTreatmentStatusNotAndUrgencyIn(
+                TreatmentStatus.DISCHARGED,
+                List.of(UrgencyLevel.HIGH, UrgencyLevel.CRITICAL)
+        );
 
-        List<ReliefResource> resources = resourceRepository.findAll();
-        long lowStockResources = resources.stream()
-                .filter(r -> r.getInitialStock() > 0 && ((r.getAvailableStock() * 100.0) / r.getInitialStock()) < 20.0)
-                .count();
+        long totalResources = resourceRepository.count();
+        long lowStockResources = resourceRepository.countLowStockResources();
 
         List<CyclonePrediction> predictions = predictionRepository.findAll();
         long activeForecasts = predictions.stream().filter(CyclonePrediction::isActive).count();
@@ -126,14 +118,14 @@ public class AnalyticsService {
                 deployedTeams,
                 completedMissions,
                 avgResponseMinutes,
-                shelters.size(),
+                totalShelters,
                 totalCapacity,
                 totalOccupancy,
                 overallOccupancyPercent,
                 nearFullShelters,
-                evacuees.size(),
+                totalEvacuees,
                 urgentMedical,
-                resources.size(),
+                totalResources,
                 lowStockResources,
                 activeForecasts,
                 predictions.size(),

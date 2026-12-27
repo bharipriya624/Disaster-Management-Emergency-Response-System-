@@ -26,6 +26,7 @@ public final class ShelterDtos {
             String location,
 
             @Min(value = 1, message = "Max capacity must be at least 1")
+            @Max(value = 1000000, message = "Max capacity must be at most 1000000")
             int maxCapacity,
 
             @NotBlank(message = "Contact person is required")
@@ -62,9 +63,10 @@ public final class ShelterDtos {
             @Size(max = 150, message = "Full name must be at most 150 characters")
             String fullName,
 
+            @NotNull(message = "Age is required")
             @Min(value = 0, message = "Age cannot be negative")
             @Max(value = 120, message = "Age must be realistic")
-            int age,
+            Integer age,
 
             @Size(max = 120, message = "Family group must be at most 120 characters")
             String familyGroup,
@@ -97,6 +99,7 @@ public final class ShelterDtos {
             UrgencyLevel urgency,
             TreatmentStatus treatmentStatus,
             String assignedMedicalNote,
+            boolean checkedOut,
             Instant checkedInAt,
             Instant updatedAt
     ) {

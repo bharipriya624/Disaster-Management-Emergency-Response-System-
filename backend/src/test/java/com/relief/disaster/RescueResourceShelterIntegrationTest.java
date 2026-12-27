@@ -1,10 +1,14 @@
 package com.relief.disaster;
 
+import com.relief.disaster.entity.User;
+import com.relief.disaster.entity.enums.Role;
+import com.relief.disaster.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -29,13 +33,30 @@ class RescueResourceShelterIntegrationTest {
     @Autowired
     private JsonMapper jsonMapper;
 
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
     @Test
     void rescueDispatchResourceAllocationShelterCapacityAndAnalyticsWorkflow() throws Exception {
-        String authorityToken = registerAndGetToken("Auth Lead", "auth2@relief.org", "AUTHORITY");
-        String rescueToken = registerAndGetToken("Rescue Lead", "rescue2@relief.org", "RESCUE_LEAD");
-        String resourceToken = registerAndGetToken("Resource Mgr", "resource2@relief.org", "RESOURCE_MANAGER");
-        String coordinatorToken = registerAndGetToken("Camp Coord", "coord2@relief.org", "COORDINATOR");
-        String citizenToken = registerAndGetToken("Citizen Caller", "citizen2@relief.org", "CITIZEN");
+        // Public register with AUTHORITY is rejected -> 403
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Blocked Auth","email":"blocked-auth2@relief.org","password":"Password123","role":"AUTHORITY"}
+                                """))
+                .andExpect(status().isForbidden());
+
+        // Bootstrap AUTHORITY via repository + PasswordEncoder and provision staff via POST /api/auth/users
+        bootstrapUserIfAbsent("Auth Lead", "auth2@relief.org", "Password123", Role.AUTHORITY);
+        String authorityToken = loginAndGetToken("auth2@relief.org", "Password123");
+
+        String rescueToken = provisionStaffAndGetToken(authorityToken, "Rescue Lead", "rescue2@relief.org", Role.RESCUE_LEAD);
+        String resourceToken = provisionStaffAndGetToken(authorityToken, "Resource Mgr", "resource2@relief.org", Role.RESOURCE_MANAGER);
+        String coordinatorToken = provisionStaffAndGetToken(authorityToken, "Camp Coord", "coord2@relief.org", Role.COORDINATOR);
+        String citizenToken = registerCitizenAndGetToken("Citizen Caller", "citizen2@relief.org");
 
         // 1. Register rescue team & citizen distress request
         long teamId = extractId(mockMvc.perform(post("/api/rescue/teams")
@@ -52,6 +73,14 @@ class RescueResourceShelterIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("AVAILABLE"))
                 .andReturn());
+
+        // GET /api/rescue/teams/{id}
+        mockMvc.perform(get("/api/rescue/teams/" + teamId)
+                        .header("Authorization", "Bearer " + authorityToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(teamId))
+                .andExpect(jsonPath("$.name").value("Coastal Unit 1"))
+                .andExpect(jsonPath("$.status").value("AVAILABLE"));
 
         long distressId = extractId(mockMvc.perform(post("/api/distress-requests")
                         .header("Authorization", "Bearer " + citizenToken)
@@ -78,6 +107,13 @@ class RescueResourceShelterIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("ASSIGNED"))
                 .andReturn());
+
+        // GET /api/rescue/missions/{id}
+        mockMvc.perform(get("/api/rescue/missions/" + missionId)
+                        .header("Authorization", "Bearer " + rescueToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(missionId))
+                .andExpect(jsonPath("$.status").value("ASSIGNED"));
 
         // Attempting to dispatch already DEPLOYED team -> 400 Bad Request
         mockMvc.perform(post("/api/rescue/dispatch")
@@ -108,10 +144,16 @@ class RescueResourceShelterIntegrationTest {
                 .andExpect(jsonPath("$.status").value("COMPLETED"))
                 .andExpect(jsonPath("$.rescuedCount").value(4));
 
-        mockMvc.perform(get("/api/rescue/teams")
+        mockMvc.perform(get("/api/rescue/missions/" + missionId)
                         .header("Authorization", "Bearer " + authorityToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].status").value("AVAILABLE"));
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.rescuedCount").value(4));
+
+        mockMvc.perform(get("/api/rescue/teams/" + teamId)
+                        .header("Authorization", "Bearer " + authorityToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("AVAILABLE"));
 
         // 3. Create shelter (capacity = 2) & test 85% / 100% capacity rules + evacuee triage
         long shelterId = extractId(mockMvc.perform(post("/api/shelters")
@@ -143,10 +185,19 @@ class RescueResourceShelterIntegrationTest {
                                 """))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.treatmentStatus").value("WAITING"))
+                .andExpect(jsonPath("$.checkedOut").value(false))
                 .andReturn());
 
+        // GET /api/shelters/evacuees/{evacueeId}
+        mockMvc.perform(get("/api/shelters/evacuees/" + evacueeId)
+                        .header("Authorization", "Bearer " + coordinatorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(evacueeId))
+                .andExpect(jsonPath("$.fullName").value("Ramesh Kumar"))
+                .andExpect(jsonPath("$.checkedOut").value(false));
+
         // Second check-in hits 100% capacity -> shelter becomes FULL
-        mockMvc.perform(post("/api/shelters/" + shelterId + "/evacuees")
+        long secondEvacueeId = extractId(mockMvc.perform(post("/api/shelters/" + shelterId + "/evacuees")
                         .header("Authorization", "Bearer " + coordinatorToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -158,7 +209,8 @@ class RescueResourceShelterIntegrationTest {
                                   "urgency": "LOW"
                                 }
                                 """))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn());
 
         // Third check-in must be blocked (100% occupancy rule) -> 400 Bad Request
         mockMvc.perform(post("/api/shelters/" + shelterId + "/evacuees")
@@ -182,9 +234,10 @@ class RescueResourceShelterIntegrationTest {
                                 {"treatmentStatus": "STABILIZED", "assignedMedicalNote": "Inhaler provided"}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.treatmentStatus").value("STABILIZED"));
+                .andExpect(jsonPath("$.treatmentStatus").value("STABILIZED"))
+                .andExpect(jsonPath("$.checkedOut").value(false));
 
-        // 4. Relief resources: create, atomic allocate (triggers <20% low-stock alert), reject over-allocation, restock
+        // 4. Relief resources: create, GET /{id}, atomic allocate (triggers <20% low-stock alert), reject over-allocation, restock
         long resourceId = extractId(mockMvc.perform(post("/api/resources")
                         .header("Authorization", "Bearer " + resourceToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -199,6 +252,14 @@ class RescueResourceShelterIntegrationTest {
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn());
+
+        // GET /api/resources/{id}
+        mockMvc.perform(get("/api/resources/" + resourceId)
+                        .header("Authorization", "Bearer " + resourceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(resourceId))
+                .andExpect(jsonPath("$.availableStock").value(100))
+                .andExpect(jsonPath("$.lowStock").value(false));
 
         // Allocate 85 -> remaining 15 (< 20%) triggers lowStockAlertSent
         mockMvc.perform(post("/api/resources/allocate")
@@ -243,14 +304,15 @@ class RescueResourceShelterIntegrationTest {
                 .andExpect(jsonPath("$.availableStock").value(65))
                 .andExpect(jsonPath("$.lowStockAlertSent").value(false));
 
-        // 5. Analytics summary endpoint & AI insights reading live shelter/resource state
+        // 5. Analytics summary endpoint & AI insights at 100% shelter occupancy
         mockMvc.perform(get("/api/analytics/summary")
                         .header("Authorization", "Bearer " + authorityToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.completedMissions").value(1))
                 .andExpect(jsonPath("$.totalShelters").value(1))
                 .andExpect(jsonPath("$.totalEvacuees").value(2))
-                .andExpect(jsonPath("$.overallShelterOccupancyPercent").value(100.0));
+                .andExpect(jsonPath("$.overallShelterOccupancyPercent").value(100.0))
+                .andExpect(jsonPath("$.urgentMedicalEvacuees").value(1));
 
         mockMvc.perform(post("/api/ai/cyclone-prediction/insights")
                         .header("Authorization", "Bearer " + authorityToken)
@@ -260,14 +322,95 @@ class RescueResourceShelterIntegrationTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.answer").value(containsString("shelter")));
+
+        // 6. Evacuee explicit checkout & DISCHARGED auto-checkout decrement occupancy and reopen FULL shelter
+        mockMvc.perform(post("/api/shelters/evacuees/" + evacueeId + "/checkout")
+                        .header("Authorization", "Bearer " + coordinatorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checkedOut").value(true));
+
+        // Duplicate checkout is rejected
+        mockMvc.perform(post("/api/shelters/evacuees/" + evacueeId + "/checkout")
+                        .header("Authorization", "Bearer " + coordinatorToken))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("already checked out")));
+
+        mockMvc.perform(get("/api/shelters/" + shelterId)
+                        .header("Authorization", "Bearer " + coordinatorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.currentOccupancy").value(1))
+                .andExpect(jsonPath("$.availableSpots").value(1))
+                .andExpect(jsonPath("$.occupancyPercent").value(50.0))
+                .andExpect(jsonPath("$.status").value("OPEN"));
+
+        // Treatment DISCHARGED automatically checks out the remaining evacuee and decrements occupancy to 0
+        mockMvc.perform(patch("/api/shelters/evacuees/" + secondEvacueeId + "/treatment")
+                        .header("Authorization", "Bearer " + coordinatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"treatmentStatus": "DISCHARGED", "assignedMedicalNote": "Cleared to return home"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.treatmentStatus").value("DISCHARGED"))
+                .andExpect(jsonPath("$.checkedOut").value(true));
+
+        mockMvc.perform(get("/api/shelters/" + shelterId)
+                        .header("Authorization", "Bearer " + coordinatorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.currentOccupancy").value(0))
+                .andExpect(jsonPath("$.availableSpots").value(2))
+                .andExpect(jsonPath("$.occupancyPercent").value(0.0))
+                .andExpect(jsonPath("$.status").value("OPEN"));
+
+        mockMvc.perform(get("/api/analytics/summary")
+                        .header("Authorization", "Bearer " + authorityToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalShelterOccupancy").value(0))
+                .andExpect(jsonPath("$.overallShelterOccupancyPercent").value(0.0))
+                .andExpect(jsonPath("$.urgentMedicalEvacuees").value(0));
     }
 
-    private String registerAndGetToken(String name, String email, String role) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/register")
+    private void bootstrapUserIfAbsent(String name, String email, String rawPassword, Role role) {
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            return;
+        }
+        User user = new User();
+        user.setName(name);
+        user.setEmail(email);
+        user.setPasswordHash(passwordEncoder.encode(rawPassword));
+        user.setRole(role);
+        userRepository.save(user);
+    }
+
+    private String provisionStaffAndGetToken(String authorityToken, String name, String email, Role role) throws Exception {
+        mockMvc.perform(post("/api/auth/users")
+                        .header("Authorization", "Bearer " + authorityToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"name":"%s","email":"%s","password":"Password123","role":"%s"}
-                                """.formatted(name, email, role)))
+                                """.formatted(name, email, role.name())))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.role").value(role.name()));
+        return loginAndGetToken(email, "Password123");
+    }
+
+    private String loginAndGetToken(String email, String password) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s"}
+                                """.formatted(email, password)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return jsonMapper.readTree(result.getResponse().getContentAsString()).path("token").asString();
+    }
+
+    private String registerCitizenAndGetToken(String name, String email) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"%s","email":"%s","password":"Password123","role":"CITIZEN"}
+                                """.formatted(name, email)))
                 .andExpect(status().isCreated())
                 .andReturn();
         return jsonMapper.readTree(result.getResponse().getContentAsString()).path("token").asString();

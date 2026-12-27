@@ -4,16 +4,41 @@ import com.relief.disaster.entity.CyclonePrediction;
 import com.relief.disaster.entity.DisasterIncident;
 import com.relief.disaster.entity.ReliefResource;
 import com.relief.disaster.entity.Shelter;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 final class AiPromptSupport {
 
+    static final int MAX_SEVERITY_LENGTH = 60;
+    static final int MAX_LANDFALL_WINDOW_LENGTH = 120;
+    static final int MAX_IMPACT_ZONES_SERIALIZED_LENGTH = 1000;
+    static final int MAX_RISK_SUMMARY_LENGTH = 2000;
+    static final int MAX_PROVIDER_LENGTH = 60;
+
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(15);
+    private static final Pattern CODE_FENCE_PATTERN = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```", Pattern.CASE_INSENSITIVE);
+
     private AiPromptSupport() {
+    }
+
+    static RestClient createRestClient(String baseUrl) {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(CONNECT_TIMEOUT);
+        requestFactory.setReadTimeout(READ_TIMEOUT);
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(requestFactory)
+                .build();
     }
 
     static String buildCyclonePrompt(CycloneAnalysisInput input) {
@@ -109,31 +134,56 @@ final class AiPromptSupport {
     }
 
     static CycloneForecastResult parseForecastJson(JsonMapper mapper, String rawText, String providerName) {
-        String cleaned = stripMarkdownFences(rawText);
-        JsonNode node = mapper.readTree(cleaned);
+        String jsonPayload = extractJsonObject(rawText);
+        JsonNode node = mapper.readTree(jsonPayload);
 
         int probability = Math.max(0, Math.min(100, node.path("cycloneProbabilityPercent").asInt(50)));
-        String severity = nonBlankOrDefault(node.path("predictedSeverity").asString(""), "CYCLONIC_STORM");
-        String landfallWindow = nonBlankOrDefault(node.path("estimatedLandfallWindow").asString(""), "Next 48-72 hours");
+        String severity = clamp(
+                nonBlankOrDefault(node.path("predictedSeverity").asString(""), "CYCLONIC_STORM"),
+                MAX_SEVERITY_LENGTH
+        );
+        String landfallWindow = clamp(
+                nonBlankOrDefault(node.path("estimatedLandfallWindow").asString(""), "Next 48-72 hours"),
+                MAX_LANDFALL_WINDOW_LENGTH
+        );
 
         List<String> zones = new ArrayList<>();
         JsonNode zonesNode = node.path("projectedImpactZones");
+        int serializedLen = 0;
         if (zonesNode.isArray()) {
             for (JsonNode z : zonesNode) {
                 String value = z.asString("").trim();
-                if (!value.isEmpty()) {
-                    zones.add(value);
+                if (value.isEmpty()) {
+                    continue;
                 }
+                int separatorLen = zones.isEmpty() ? 0 : 2; // "||"
+                int remaining = MAX_IMPACT_ZONES_SERIALIZED_LENGTH - serializedLen - separatorLen;
+                if (remaining <= 0) {
+                    break;
+                }
+                if (value.length() > remaining) {
+                    if (zones.isEmpty()) {
+                        zones.add(value.substring(0, remaining));
+                    }
+                    break;
+                }
+                zones.add(value);
+                serializedLen += separatorLen + value.length();
             }
         }
         if (zones.isEmpty()) {
             zones.add("Coastal Sector 1");
         }
 
-        String summary = nonBlankOrDefault(
-                node.path("riskSummary").asString(""),
-                "Elevated cyclone risk detected; monitor coastal zones and prepare shelters."
+        String summary = clamp(
+                nonBlankOrDefault(
+                        node.path("riskSummary").asString(""),
+                        "Elevated cyclone risk detected; monitor coastal zones and prepare shelters."
+                ),
+                MAX_RISK_SUMMARY_LENGTH
         );
+
+        String safeProvider = clamp(nonBlankOrDefault(providerName, "UNKNOWN"), MAX_PROVIDER_LENGTH);
 
         return new CycloneForecastResult(
                 probability,
@@ -145,8 +195,65 @@ final class AiPromptSupport {
                 Math.max(0, node.path("recommendedFoodPackets").asInt(500)),
                 Math.max(0, node.path("recommendedWaterLiters").asInt(1000)),
                 Math.max(0, node.path("recommendedMedicalKits").asInt(100)),
-                providerName
+                safeProvider
         );
+    }
+
+    static String extractJsonObject(String rawText) {
+        if (rawText == null) {
+            return "";
+        }
+        String trimmed = rawText.trim();
+        Matcher fenceMatcher = CODE_FENCE_PATTERN.matcher(trimmed);
+        while (fenceMatcher.find()) {
+            String insideFence = fenceMatcher.group(1);
+            String extracted = findBalancedJsonObject(insideFence);
+            if (extracted != null) {
+                return extracted;
+            }
+        }
+        String extracted = findBalancedJsonObject(trimmed);
+        return extracted != null ? extracted : trimmed;
+    }
+
+    private static String findBalancedJsonObject(String text) {
+        if (text == null || text.isEmpty()) {
+            return null;
+        }
+        int start = -1;
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                if (start >= 0) {
+                    inString = true;
+                }
+            } else if (c == '{') {
+                if (start < 0) {
+                    start = i;
+                }
+                depth++;
+            } else if (c == '}' && start >= 0) {
+                depth--;
+                if (depth == 0) {
+                    return text.substring(start, i + 1);
+                }
+            }
+        }
+        return null;
     }
 
     private static String formatPrediction(CyclonePrediction p) {
@@ -176,21 +283,14 @@ final class AiPromptSupport {
         return "- %s (%s): %d/%d %s at %s".formatted(r.getName(), r.getCategory(), r.getAvailableStock(), r.getInitialStock(), r.getUnit(), r.getWarehouseLocation());
     }
 
-    private static String stripMarkdownFences(String text) {
-        String trimmed = text == null ? "" : text.trim();
-        if (trimmed.startsWith("```")) {
-            int firstNewline = trimmed.indexOf('\n');
-            if (firstNewline > 0) {
-                trimmed = trimmed.substring(firstNewline + 1);
-            }
-            if (trimmed.endsWith("```")) {
-                trimmed = trimmed.substring(0, trimmed.length() - 3);
-            }
-        }
-        return trimmed.trim();
-    }
-
     private static String nonBlankOrDefault(String value, String fallback) {
         return (value == null || value.isBlank()) ? fallback : value.trim();
+    }
+
+    private static String clamp(String value, int maxLength) {
+        if (value == null || value.length() <= maxLength) {
+            return value;
+        }
+        return value.substring(0, maxLength);
     }
 }

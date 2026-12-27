@@ -22,8 +22,13 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 public class EmergencyRuleEngine {
@@ -53,8 +58,10 @@ public class EmergencyRuleEngine {
      */
     public boolean applyCycloneEarlyWarningRule(CyclonePrediction prediction) {
         if (prediction.getCycloneProbabilityPercent() < cycloneWarningThresholdPercent) {
+            prediction.setEarlyWarningTriggered(false);
             return false;
         }
+        prediction.setEarlyWarningTriggered(true);
         String title = "Mandatory Coastal Early Warning: " + prediction.getRegion();
         String message = "%d%% probability of %s (%s). Zones: %s. Pre-open shelters (%d beds) and stage %d food packets, %dL water, %d medical kits."
                 .formatted(
@@ -97,7 +104,9 @@ public class EmergencyRuleEngine {
      * Rule 2: CRITICAL incidents notify command/rescue leads and flag matching pending distress requests for immediate dispatch.
      */
     public int applyCriticalIncidentRule(DisasterIncident incident) {
-        if (incident.getSeverity() != SeverityLevel.CRITICAL) {
+        if (incident.getSeverity() != SeverityLevel.CRITICAL
+                || incident.getStatus() == DisasterStatus.RESOLVED
+                || incident.getStatus() == DisasterStatus.CLOSED) {
             return 0;
         }
 
@@ -125,22 +134,24 @@ public class EmergencyRuleEngine {
 
     /**
      * Rule 2 (Distress side): Flag distress requests for immediate dispatch when urgency is CRITICAL
-     * or when linked/overlapping with a CRITICAL active disaster incident.
+     * or when linked/overlapping with an open (ACTIVE or CONTAINED) CRITICAL disaster incident.
      */
     public boolean shouldFlagImmediateDistress(UrgencyLevel urgency, String location, DisasterIncident linkedIncident) {
         if (urgency == UrgencyLevel.CRITICAL) {
             return true;
         }
-        if (linkedIncident != null && linkedIncident.getSeverity() == SeverityLevel.CRITICAL) {
+        if (linkedIncident != null
+                && linkedIncident.getSeverity() == SeverityLevel.CRITICAL
+                && isOpenIncidentStatus(linkedIncident.getStatus())) {
             return true;
         }
         return incidentRepository.findBySeverityOrderByCreatedAtDesc(SeverityLevel.CRITICAL).stream()
-                .filter(i -> i.getStatus() == DisasterStatus.ACTIVE)
+                .filter(i -> isOpenIncidentStatus(i.getStatus()))
                 .anyMatch(i -> locationsOverlap(i.getLocation(), location));
     }
 
     /**
-     * Rule 4: Validate resource allocation against available stock and trigger low-stock alert below 20%.
+     * Rule 4: Validate resource allocation against available stock and trigger low-stock alert below 20.0% (1-decimal rounded).
      */
     public void validateResourceAllocation(ReliefResource resource, int requestedQuantity) {
         if (requestedQuantity <= 0) {
@@ -159,7 +170,7 @@ public class EmergencyRuleEngine {
         if (resource.getInitialStock() <= 0) {
             return false;
         }
-        double remainingPercent = (resource.getAvailableStock() * 100.0) / resource.getInitialStock();
+        double remainingPercent = Math.round((resource.getAvailableStock() * 1000.0) / resource.getInitialStock()) / 10.0;
         if (remainingPercent < 20.0 && !resource.isLowStockAlertSent()) {
             resource.setLowStockAlertSent(true);
             String title = "Low Resource Stock Alert: " + resource.getName();
@@ -181,7 +192,7 @@ public class EmergencyRuleEngine {
     }
 
     /**
-     * Rule 5: Block check-ins at 100% shelter occupancy and trigger capacity warnings at >= 85%.
+     * Rule 5: Block check-ins when CLOSED, FULL, or at 100% shelter occupancy and trigger capacity warnings once at >= 85%.
      */
     public void validateShelterCheckIn(Shelter shelter) {
         if (shelter.getStatus() == ShelterStatus.CLOSED) {
@@ -194,25 +205,35 @@ public class EmergencyRuleEngine {
                             .formatted(shelter.getName(), shelter.getCurrentOccupancy(), shelter.getMaxCapacity())
             );
         }
+        if (shelter.getStatus() == ShelterStatus.FULL) {
+            throw new BusinessRuleException("Shelter '%s' is currently FULL and cannot accept evacuees."
+                    .formatted(shelter.getName()));
+        }
     }
 
     public boolean evaluateShelterCapacityAfterCheckIn(Shelter shelter) {
         double occupancyPercent = shelter.getMaxCapacity() > 0
-                ? (shelter.getCurrentOccupancy() * 100.0) / shelter.getMaxCapacity()
+                ? Math.round((shelter.getCurrentOccupancy() * 1000.0) / shelter.getMaxCapacity()) / 10.0
                 : 100.0;
 
         if (shelter.getCurrentOccupancy() >= shelter.getMaxCapacity()) {
+            boolean wasAlreadyFull = shelter.getStatus() == ShelterStatus.FULL;
             shelter.setStatus(ShelterStatus.FULL);
-            String title = "Shelter Full (100%): " + shelter.getName();
-            String message = "Shelter '%s' (%s) reached full capacity (%d/%d). Divert incoming evacuees."
-                    .formatted(shelter.getName(), shelter.getLocation(),
-                            shelter.getCurrentOccupancy(), shelter.getMaxCapacity());
-            notificationDispatcher.dispatch(NotificationType.SHELTER_CAPACITY_ALERT, "COORDINATOR", title, message);
-            notificationDispatcher.dispatch(NotificationType.SHELTER_CAPACITY_ALERT, "AUTHORITY", title, message);
-            return true;
+            shelter.setNearCapacityAlertSent(true);
+            if (!wasAlreadyFull) {
+                String title = "Shelter Full (100%): " + shelter.getName();
+                String message = "Shelter '%s' (%s) reached full capacity (%d/%d). Divert incoming evacuees."
+                        .formatted(shelter.getName(), shelter.getLocation(),
+                                shelter.getCurrentOccupancy(), shelter.getMaxCapacity());
+                notificationDispatcher.dispatch(NotificationType.SHELTER_CAPACITY_ALERT, "COORDINATOR", title, message);
+                notificationDispatcher.dispatch(NotificationType.SHELTER_CAPACITY_ALERT, "AUTHORITY", title, message);
+                return true;
+            }
+            return false;
         }
 
-        if (occupancyPercent >= 85.0) {
+        if (occupancyPercent >= 85.0 && !shelter.isNearCapacityAlertSent()) {
+            shelter.setNearCapacityAlertSent(true);
             String title = "Shelter Capacity Warning (>=85%): " + shelter.getName();
             String message = "Shelter '%s' (%s) is at %.1f%% occupancy (%d/%d beds)."
                     .formatted(shelter.getName(), shelter.getLocation(), occupancyPercent,
@@ -228,18 +249,27 @@ public class EmergencyRuleEngine {
         if (first == null || second == null) {
             return false;
         }
-        String a = normalize(first);
-        String b = normalize(second);
-        if (a.isEmpty() || b.isEmpty()) {
+        Set<String> tokensA = tokenize(first);
+        Set<String> tokensB = tokenize(second);
+        if (tokensA.isEmpty() || tokensB.isEmpty()) {
             return false;
         }
-        return a.equals(b) || a.contains(b) || b.contains(a);
+        return tokensA.containsAll(tokensB) || tokensB.containsAll(tokensA);
     }
 
-    private static String normalize(String value) {
-        return value.toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9\\s]", " ")
-                .replaceAll("\\s+", " ")
+    private static boolean isOpenIncidentStatus(DisasterStatus status) {
+        return status == DisasterStatus.ACTIVE || status == DisasterStatus.CONTAINED;
+    }
+
+    private static Set<String> tokenize(String value) {
+        String cleaned = value.toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9]", " ")
                 .trim();
+        if (cleaned.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return Arrays.stream(cleaned.split("\\s+"))
+                .filter(token -> !token.isEmpty())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 }

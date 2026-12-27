@@ -26,15 +26,16 @@ public class ConsoleNotificationService implements INotificationService {
 
     @Override
     public NotificationRecord send(NotificationCommand command) {
+        NotificationCommand safe = NotificationDispatcher.sanitize(command);
         log.warn("[EMERGENCY ALERT][{}][Role={}] {} - {}",
-                command.type(), command.targetRole(), command.title(), command.message());
+                safe.type(), safe.targetRole(), safe.title(), safe.message());
 
         NotificationRecord record = new NotificationRecord();
-        record.setType(command.type());
+        record.setType(safe.type());
         record.setChannel(NotificationChannel.CONSOLE);
-        record.setTargetRole(command.targetRole());
-        record.setTitle(command.title());
-        record.setMessage(command.message());
+        record.setTargetRole(safe.targetRole());
+        record.setTitle(safe.title());
+        record.setMessage(safe.message());
         record.setDelivered(true);
         return notificationRepository.save(record);
     }

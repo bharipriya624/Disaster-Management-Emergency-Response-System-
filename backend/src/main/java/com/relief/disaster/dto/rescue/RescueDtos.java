@@ -3,9 +3,11 @@ package com.relief.disaster.dto.rescue;
 import com.relief.disaster.entity.enums.MissionStatus;
 import com.relief.disaster.entity.enums.RescueTeamStatus;
 import com.relief.disaster.entity.enums.UrgencyLevel;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
@@ -29,8 +31,10 @@ public final class RescueDtos {
             String baseZone,
 
             @Min(value = 1, message = "Member count must be at least 1")
+            @Max(value = 10000, message = "Member count must be at most 10000")
             int memberCount,
 
+            @Positive(message = "Lead user ID must be positive")
             Long leadUserId
     ) {
     }
@@ -56,9 +60,11 @@ public final class RescueDtos {
 
     public record DispatchRescueRequest(
             @NotNull(message = "Distress request ID is required")
+            @Positive(message = "Distress request ID must be positive")
             Long requestId,
 
             @NotNull(message = "Rescue team ID is required")
+            @Positive(message = "Rescue team ID must be positive")
             Long teamId,
 
             @NotNull(message = "Priority is required")
@@ -71,6 +77,7 @@ public final class RescueDtos {
             MissionStatus status,
 
             @Min(value = 0, message = "Rescued count cannot be negative")
+            @Max(value = 10000, message = "Rescued count must be at most 10000")
             Integer rescuedCount,
 
             @Size(max = 1500, message = "Field notes must be at most 1500 characters")

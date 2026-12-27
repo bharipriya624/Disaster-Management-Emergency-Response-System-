@@ -1,6 +1,7 @@
 package com.relief.disaster.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.ColumnDefault;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
@@ -63,6 +64,10 @@ public class CyclonePrediction {
     private String aiProviderUsed;
 
     @Column(nullable = false)
+    @ColumnDefault("false")
+    private boolean earlyWarningTriggered = false;
+
+    @Column(nullable = false)
     private boolean active = true;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -90,9 +95,34 @@ public class CyclonePrediction {
     public void setProjectedImpactZonesList(List<String> zones) {
         if (zones == null || zones.isEmpty()) {
             this.projectedImpactZonesSerialized = "";
-        } else {
-            this.projectedImpactZonesSerialized = String.join("||", zones);
+            return;
         }
+        StringBuilder sb = new StringBuilder();
+        for (String zone : zones) {
+            if (zone == null) {
+                continue;
+            }
+            String trimmed = zone.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int sepLen = sb.isEmpty() ? 0 : 2;
+            int remaining = 1000 - sb.length() - sepLen;
+            if (remaining <= 0) {
+                break;
+            }
+            if (trimmed.length() > remaining) {
+                if (sb.isEmpty()) {
+                    sb.append(trimmed, 0, remaining);
+                }
+                break;
+            }
+            if (!sb.isEmpty()) {
+                sb.append("||");
+            }
+            sb.append(trimmed);
+        }
+        this.projectedImpactZonesSerialized = sb.toString();
     }
 
     public Long getId() { return id; }
@@ -145,6 +175,9 @@ public class CyclonePrediction {
 
     public String getAiProviderUsed() { return aiProviderUsed; }
     public void setAiProviderUsed(String aiProviderUsed) { this.aiProviderUsed = aiProviderUsed; }
+
+    public boolean isEarlyWarningTriggered() { return earlyWarningTriggered; }
+    public void setEarlyWarningTriggered(boolean earlyWarningTriggered) { this.earlyWarningTriggered = earlyWarningTriggered; }
 
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }

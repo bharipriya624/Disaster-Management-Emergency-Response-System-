@@ -24,7 +24,25 @@ public final class AuthDtos {
             String email,
 
             @NotBlank(message = "Password is required")
-            @Size(min = 6, max = 100, message = "Password must be between 6 and 100 characters")
+            @Size(min = 6, max = 72, message = "Password must be between 6 and 72 characters")
+            String password,
+
+            Role role
+    ) {
+    }
+
+    public record CreateUserRequest(
+            @NotBlank(message = "Name is required")
+            @Size(max = 120, message = "Name must be at most 120 characters")
+            String name,
+
+            @NotBlank(message = "Email is required")
+            @Email(message = "Valid email is required")
+            @Size(max = 180, message = "Email must be at most 180 characters")
+            String email,
+
+            @NotBlank(message = "Password is required")
+            @Size(min = 6, max = 72, message = "Password must be between 6 and 72 characters")
             String password,
 
             @NotNull(message = "Role is required")
@@ -35,9 +53,11 @@ public final class AuthDtos {
     public record LoginRequest(
             @NotBlank(message = "Email is required")
             @Email(message = "Valid email is required")
+            @Size(max = 180, message = "Email must be at most 180 characters")
             String email,
 
             @NotBlank(message = "Password is required")
+            @Size(max = 72, message = "Password must be at most 72 characters")
             String password
     ) {
     }

@@ -7,19 +7,26 @@ import com.relief.disaster.entity.DistressRequest;
 import com.relief.disaster.entity.User;
 import com.relief.disaster.entity.enums.DistressStatus;
 import com.relief.disaster.entity.enums.NotificationType;
+import com.relief.disaster.entity.enums.Role;
 import com.relief.disaster.exception.ResourceNotFoundException;
 import com.relief.disaster.repository.DisasterIncidentRepository;
 import com.relief.disaster.repository.DistressRequestRepository;
 import com.relief.disaster.repository.UserRepository;
+import com.relief.disaster.security.AppUserPrincipal;
 import com.relief.disaster.security.SecurityUtils;
 import com.relief.disaster.service.audit.AuditLogService;
 import com.relief.disaster.service.notification.NotificationDispatcher;
 import com.relief.disaster.service.rules.EmergencyRuleEngine;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
 
 @Service
 public class DistressRequestService {
@@ -58,12 +65,15 @@ public class DistressRequestService {
 
         String cleanLocation = request.location().trim();
         boolean immediate = ruleEngine.shouldFlagImmediateDistress(request.urgency(), cleanLocation, linkedIncident);
+        String normalizedPhone = (request.contactPhone() != null && !request.contactPhone().isBlank())
+                ? request.contactPhone().trim()
+                : null;
 
         DistressRequest entity = new DistressRequest();
         entity.setDisasterIncident(linkedIncident);
         entity.setReporter(resolveCurrentUser());
         entity.setCallerName(request.callerName().trim());
-        entity.setContactPhone(request.contactPhone() != null ? request.contactPhone().trim() : null);
+        entity.setContactPhone(normalizedPhone);
         entity.setLocation(cleanLocation);
         entity.setDescription(request.description().trim());
         entity.setUrgency(request.urgency());
@@ -117,8 +127,18 @@ public class DistressRequestService {
     }
 
     @Transactional(readOnly = true)
+    public List<DistressResponse> listMyRequests(Long principalId) {
+        return distressRequestRepository.findByReporterIdOrderByCreatedAtDesc(principalId)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
     public DistressResponse getRequest(Long id) {
-        return toResponse(findOrThrow(id));
+        DistressRequest request = findOrThrow(id);
+        enforceReadAccess(request);
+        return toResponse(request);
     }
 
     @Transactional
@@ -136,6 +156,36 @@ public class DistressRequestService {
         );
 
         return toResponse(saved);
+    }
+
+    private void enforceReadAccess(DistressRequest request) {
+        Optional<AppUserPrincipal> principalOpt = SecurityUtils.currentPrincipal();
+        if (principalOpt.isPresent()) {
+            AppUserPrincipal principal = principalOpt.get();
+            if (principal.getRole() == Role.CITIZEN) {
+                User reporter = request.getReporter();
+                if (reporter == null || !Objects.equals(reporter.getId(), principal.getId())) {
+                    throw new AccessDeniedException("Citizens can only access their own distress requests");
+                }
+            }
+            return;
+        }
+
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated()) {
+            boolean isCitizen = auth.getAuthorities().stream()
+                    .anyMatch(a -> "ROLE_CITIZEN".equals(a.getAuthority()));
+            boolean isOperationalStaff = auth.getAuthorities().stream()
+                    .anyMatch(a -> "ROLE_AUTHORITY".equals(a.getAuthority())
+                            || "ROLE_RESCUE_LEAD".equals(a.getAuthority())
+                            || "ROLE_COORDINATOR".equals(a.getAuthority()));
+            if (isCitizen && !isOperationalStaff) {
+                User reporter = request.getReporter();
+                if (reporter == null || !reporter.getEmail().equalsIgnoreCase(auth.getName())) {
+                    throw new AccessDeniedException("Citizens can only access their own distress requests");
+                }
+            }
+        }
     }
 
     private DistressRequest findOrThrow(Long id) {

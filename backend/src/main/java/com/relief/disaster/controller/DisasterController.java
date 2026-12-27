@@ -9,14 +9,17 @@ import com.relief.disaster.service.DisasterIncidentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
+@Validated
 @RequestMapping("/api/disasters")
 @Tag(name = "Disaster Reporting", description = "Disaster incident registration, filtering, and lifecycle updates")
 public class DisasterController {
@@ -46,7 +49,9 @@ public class DisasterController {
 
     @GetMapping("/{id}")
     @Operation(summary = "Get a disaster incident by ID")
-    public ResponseEntity<DisasterResponse> getIncident(@PathVariable Long id) {
+    public ResponseEntity<DisasterResponse> getIncident(
+            @PathVariable @Positive(message = "Disaster incident ID must be positive") Long id
+    ) {
         return ResponseEntity.ok(disasterIncidentService.getIncident(id));
     }
 
@@ -54,7 +59,7 @@ public class DisasterController {
     @PreAuthorize("hasRole('AUTHORITY')")
     @Operation(summary = "Update disaster incident lifecycle status")
     public ResponseEntity<DisasterResponse> updateStatus(
-            @PathVariable Long id,
+            @PathVariable @Positive(message = "Disaster incident ID must be positive") Long id,
             @Valid @RequestBody UpdateDisasterStatusRequest request
     ) {
         return ResponseEntity.ok(disasterIncidentService.updateStatus(id, request.status()));

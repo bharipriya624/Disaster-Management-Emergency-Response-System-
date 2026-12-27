@@ -1,9 +1,11 @@
 package com.relief.disaster.dto.resource;
 
 import com.relief.disaster.entity.enums.ResourceCategory;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
@@ -30,24 +32,29 @@ public final class ResourceDtos {
             String warehouseLocation,
 
             @Min(value = 1, message = "Initial stock must be at least 1")
+            @Max(value = 10000000, message = "Initial stock must be at most 10000000")
             int initialStock
     ) {
     }
 
     public record RestockResourceRequest(
             @Min(value = 1, message = "Restock quantity must be at least 1")
+            @Max(value = 10000000, message = "Restock quantity must be at most 10000000")
             int quantity
     ) {
     }
 
     public record AllocateResourceRequest(
             @NotNull(message = "Resource ID is required")
+            @Positive(message = "Resource ID must be positive")
             Long resourceId,
 
             @NotNull(message = "Shelter ID is required")
+            @Positive(message = "Shelter ID must be positive")
             Long shelterId,
 
             @Min(value = 1, message = "Allocation quantity must be at least 1")
+            @Max(value = 10000000, message = "Allocation quantity must be at most 10000000")
             int quantity,
 
             Boolean prePositioned,

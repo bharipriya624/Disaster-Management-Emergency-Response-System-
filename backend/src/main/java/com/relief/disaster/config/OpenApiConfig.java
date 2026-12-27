@@ -30,6 +30,7 @@ public class OpenApiConfig {
                                 .type(SecurityScheme.Type.HTTP)
                                 .scheme("bearer")
                                 .bearerFormat("JWT")
+                                .description("JWT Bearer token obtained from POST /api/auth/login")
                 ));
     }
 }

@@ -17,4 +17,7 @@ public interface ReliefResourceRepository extends JpaRepository<ReliefResource, 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT r FROM ReliefResource r WHERE r.id = :id")
     Optional<ReliefResource> findByIdForUpdate(@Param("id") Long id);
+
+    @Query("SELECT COUNT(r) FROM ReliefResource r WHERE r.initialStock > 0 AND (r.availableStock * 2000L) < (r.initialStock * 399L)")
+    long countLowStockResources();
 }

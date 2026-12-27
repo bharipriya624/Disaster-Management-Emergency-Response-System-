@@ -5,6 +5,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -28,7 +30,7 @@ public class GeminiAdapter implements IAIService {
             @Value("${app.ai.gemini.api-key:}") String apiKey,
             @Value("${app.ai.gemini.model:gemini-2.0-flash}") String model
     ) {
-        this.restClient = RestClient.builder().baseUrl(baseUrl).build();
+        this.restClient = AiPromptSupport.createRestClient(baseUrl);
         this.jsonMapper = jsonMapper;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model;
@@ -62,15 +64,22 @@ public class GeminiAdapter implements IAIService {
                 )
         );
 
-        JsonNode response = restClient.post()
-                .uri(uriBuilder -> uriBuilder
-                        .path("/models/{model}:generateContent")
-                        .queryParam("key", apiKey)
-                        .build(model))
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(payload)
-                .retrieve()
-                .body(JsonNode.class);
+        JsonNode response;
+        try {
+            response = restClient.post()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/models/{model}:generateContent")
+                            .queryParam("key", apiKey)
+                            .build(model))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(JsonNode.class);
+        } catch (RestClientResponseException ex) {
+            throw new IllegalStateException("Gemini API request failed with HTTP status " + ex.getStatusCode().value());
+        } catch (RestClientException ex) {
+            throw new IllegalStateException("Gemini API request failed (" + ex.getClass().getSimpleName() + ")");
+        }
 
         if (response == null) {
             throw new IllegalStateException("Empty response from Gemini API");

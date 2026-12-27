@@ -2,6 +2,7 @@ package com.relief.disaster.entity;
 
 import com.relief.disaster.entity.enums.ShelterStatus;
 import jakarta.persistence.*;
+import org.hibernate.annotations.ColumnDefault;
 import java.time.Instant;
 
 @Entity
@@ -31,6 +32,10 @@ public class Shelter {
     @Column(nullable = false, length = 20)
     private ShelterStatus status = ShelterStatus.OPEN;
 
+    @Column(nullable = false)
+    @ColumnDefault("false")
+    private boolean nearCapacityAlertSent = false;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -59,6 +64,9 @@ public class Shelter {
 
     public ShelterStatus getStatus() { return status; }
     public void setStatus(ShelterStatus status) { this.status = status; }
+
+    public boolean isNearCapacityAlertSent() { return nearCapacityAlertSent; }
+    public void setNearCapacityAlertSent(boolean nearCapacityAlertSent) { this.nearCapacityAlertSent = nearCapacityAlertSent; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

@@ -9,6 +9,8 @@ import com.relief.disaster.entity.ResourceAllocation;
 import com.relief.disaster.entity.Shelter;
 import com.relief.disaster.entity.User;
 import com.relief.disaster.entity.enums.ResourceCategory;
+import com.relief.disaster.entity.enums.ShelterStatus;
+import com.relief.disaster.exception.BusinessRuleException;
 import com.relief.disaster.exception.ResourceNotFoundException;
 import com.relief.disaster.repository.ReliefResourceRepository;
 import com.relief.disaster.repository.ResourceAllocationRepository;
@@ -83,20 +85,34 @@ public class ResourceService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public ResourceResponse getResource(Long id) {
+        ReliefResource resource = resourceRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Relief resource not found with id=" + id));
+        return toResourceResponse(resource);
+    }
+
     @Transactional
     public ResourceResponse restockResource(Long id, int quantity) {
+        if (quantity <= 0) {
+            throw new BusinessRuleException("Restock quantity must be greater than zero");
+        }
         ReliefResource resource = resourceRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Relief resource not found with id=" + id));
 
-        int updatedAvailable = resource.getAvailableStock() + quantity;
+        int updatedAvailable;
+        try {
+            updatedAvailable = Math.addExact(resource.getAvailableStock(), quantity);
+        } catch (ArithmeticException ex) {
+            throw new BusinessRuleException("Stock overflow");
+        }
+
         resource.setAvailableStock(updatedAvailable);
-        if (updatedAvailable > resource.getInitialStock()) {
+        if (resource.getInitialStock() <= 0 || updatedAvailable > resource.getInitialStock()) {
             resource.setInitialStock(updatedAvailable);
         }
-        double percent = resource.getInitialStock() > 0
-                ? (updatedAvailable * 100.0) / resource.getInitialStock()
-                : 100.0;
-        if (percent >= 20.0) {
+        double stockPercent = calculateStockPercent(updatedAvailable, resource.getInitialStock());
+        if (stockPercent >= 20.0) {
             resource.setLowStockAlertSent(false);
         }
 
@@ -118,6 +134,12 @@ public class ResourceService {
 
         Shelter shelter = shelterRepository.findById(request.shelterId())
                 .orElseThrow(() -> new ResourceNotFoundException("Shelter not found with id=" + request.shelterId()));
+
+        if (shelter.getStatus() == ShelterStatus.CLOSED) {
+            throw new BusinessRuleException(
+                    "Cannot allocate resources to shelter '%s' because it is CLOSED".formatted(shelter.getName())
+            );
+        }
 
         ruleEngine.validateResourceAllocation(resource, request.quantity());
 
@@ -162,9 +184,7 @@ public class ResourceService {
     }
 
     private ResourceResponse toResourceResponse(ReliefResource r) {
-        double stockPercent = r.getInitialStock() > 0
-                ? Math.round((r.getAvailableStock() * 1000.0) / r.getInitialStock()) / 10.0
-                : 0.0;
+        double stockPercent = calculateStockPercent(r.getAvailableStock(), r.getInitialStock());
         boolean lowStock = r.getInitialStock() > 0 && stockPercent < 20.0;
         return new ResourceResponse(
                 r.getId(),
@@ -179,6 +199,13 @@ public class ResourceService {
                 r.isLowStockAlertSent(),
                 r.getUpdatedAt()
         );
+    }
+
+    private static double calculateStockPercent(int availableStock, int initialStock) {
+        if (initialStock <= 0) {
+            return 0.0;
+        }
+        return Math.round((availableStock * 1000.0) / initialStock) / 10.0;
     }
 
     private ResourceAllocationResponse toAllocationResponse(ResourceAllocation a) {

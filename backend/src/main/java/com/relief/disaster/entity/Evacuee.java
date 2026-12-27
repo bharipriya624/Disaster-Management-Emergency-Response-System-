@@ -3,6 +3,7 @@ package com.relief.disaster.entity;
 import com.relief.disaster.entity.enums.TreatmentStatus;
 import com.relief.disaster.entity.enums.UrgencyLevel;
 import jakarta.persistence.*;
+import org.hibernate.annotations.ColumnDefault;
 import java.time.Instant;
 
 @Entity
@@ -39,6 +40,10 @@ public class Evacuee {
 
     @Column(length = 500)
     private String assignedMedicalNote;
+
+    @Column(nullable = false)
+    @ColumnDefault("false")
+    private boolean checkedOut = false;
 
     @Column(nullable = false, updatable = false)
     private Instant checkedInAt;
@@ -84,6 +89,9 @@ public class Evacuee {
 
     public String getAssignedMedicalNote() { return assignedMedicalNote; }
     public void setAssignedMedicalNote(String assignedMedicalNote) { this.assignedMedicalNote = assignedMedicalNote; }
+
+    public boolean isCheckedOut() { return checkedOut; }
+    public void setCheckedOut(boolean checkedOut) { this.checkedOut = checkedOut; }
 
     public Instant getCheckedInAt() { return checkedInAt; }
     public void setCheckedInAt(Instant checkedInAt) { this.checkedInAt = checkedInAt; }
